@@ -117,6 +117,20 @@ class TestMapping(unittest.TestCase):
         self.assertEqual(s["kv_tokens"], 0)
 
 
+def cluster(n, epoch="7", state="generating", host1=None):
+    """A two-machine /metrics after n decode steps (shape from a live 0.7.3)."""
+    def node(host, cpu, gpu, us):
+        return {"host": host, "health": "fresh", "ready": True, "cpu_rows": cpu * n,
+                "gpu_rows": gpu * n, "batches": 10 * n, "round_trip_us": us * 10 * n,
+                "tx_bytes": 1_000_000 * n, "rx_bytes": 4_000_000 * n, "failures": 0,
+                "hardware": {"cpu": 8.5, "ram_used": 50, "ram_total": 100, "gpus": [
+                    {"index": i, "name": "x", "util": 40 + 10 * host + i, "power": 60.5,
+                     "temp": 55, "mem_used": 13, "mem_total": 16} for i in (0, 1)]}}
+    nodes = [node(0, 10, 90, 400), {**node(1, 0, 300, 600), **(host1 or {})}]
+    return {**metrics([REQ], {**LIVE_BUSY, "state": state}),
+            "cluster": {"schema": 1, "epoch": epoch, "coordinator_host": 0, "nodes": nodes}}
+
+
 class TestPolling(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.mkdtemp()
@@ -243,6 +257,70 @@ class TestMigration(unittest.TestCase):
             self.assertEqual(st.query("SELECT draft_len FROM strata_requests")[0]["draft_len"], 2.08)
         finally:
             shutil.rmtree(d, ignore_errors=True)
+
+
+class TestCluster(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.store = Store(os.path.join(self.dir, "t.db"))
+        self.sid = self.store.add_source("basalt", "basalt", {"url": "http://127.0.0.1:8001"})
+
+    def tearDown(self):
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+    def polls(self, *readings, machines="one, two"):
+        p = FakePoller(self.store, {})
+        p.machines = BasaltPoller(self.store, "basalt", {"machines": machines}).machines
+        for i, m in enumerate(readings):
+            p.answers = {"/health": HEALTH, "/v1/status": STATUS, "/metrics": m}
+            p.ingest(T0 + 5 * i, p.probe())
+        return basalt_metrics.cluster(self.store, "basalt", T0, T0 + 600, step=600)
+
+    def test_each_machine_has_its_share_round_trip_and_traffic(self):
+        c = self.polls(cluster(1), cluster(3))
+        one, two = c["machines"]
+        self.assertEqual([one["name"], two["name"]], ["one", "two"])
+        self.assertEqual([one["coordinator"], two["coordinator"]], [True, False])
+        self.assertAlmostEqual(one["gpu_share"], 0.9)
+        self.assertAlmostEqual(two["gpu_share"], 1.0)
+        self.assertAlmostEqual(c["gpu_share"], 780 / 800)
+        self.assertAlmostEqual(one["round_trip_ms"], 0.4)
+        self.assertAlmostEqual(two["series"]["round_trip_ms"][0], 0.6)
+        self.assertAlmostEqual(two["series"]["net_mb_s"][0], 2.0)        # 10 MB in 5 s
+        self.assertEqual([g["util"][0] for g in two["series"]["gpu_util"]], [50, 51])
+        self.assertEqual(two["gpus"][1]["power"], 60.5)
+
+    def test_a_reading_window_is_left_out_of_the_round_trip_only(self):
+        c = self.polls(cluster(1, state="reading"), cluster(3))
+        self.assertIsNone(c["machines"][0]["round_trip_ms"])
+        self.assertAlmostEqual(c["machines"][0]["gpu_share"], 0.9)
+
+    def test_a_restart_is_not_counted_as_work(self):
+        c = self.polls(cluster(50), cluster(60, epoch="8"), cluster(61, epoch="8"))
+        self.assertEqual(c["machines"][1]["gpu_rows"], 300)              # one step, not eleven
+
+    def test_failures_and_a_lost_machine_show(self):
+        c = self.polls(cluster(1), cluster(2, host1={"failures": 2, "health": "stale", "ready": False}))
+        two = c["machines"][1]
+        self.assertEqual((two["failures"], two["health"], two["ready"]), (2, "stale", False))
+
+    def test_the_coordinators_own_cache_figures_are_not_kept(self):
+        self.polls(cluster(1))
+        row = self.store.query("SELECT expert_hit_rate, pcie_share, decode_tps FROM strata_requests")[0]
+        self.assertEqual((row["expert_hit_rate"], row["pcie_share"]), (None, None))
+        self.assertEqual(row["decode_tps"], 152.2)
+
+    def test_unnamed_machines_are_numbered(self):
+        self.assertEqual([m["name"] for m in self.polls(cluster(1), machines="")["machines"]],
+                         ["machine 0", "machine 1"])
+
+    def test_a_basalt_on_one_machine_has_no_cluster(self):
+        self.assertIsNone(self.polls(metrics([REQ])))
+
+    def test_purging_the_source_takes_its_machines_too(self):
+        self.polls(cluster(1), cluster(2))
+        self.store.delete_source(self.sid, purge=True)
+        self.assertEqual(self.store.query("SELECT COUNT(*) n FROM basalt_nodes")[0]["n"], 0)
 
 
 if __name__ == "__main__":

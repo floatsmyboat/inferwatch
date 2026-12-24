@@ -20,7 +20,7 @@ import sqlite3
 import threading
 import time
 
-SCHEMA_VERSION = 15
+SCHEMA_VERSION = 16
 
 # Where each engine kind's rows live, as (table, time column), so deleting a
 # source can say what it would destroy and then destroy exactly that.
@@ -74,7 +74,8 @@ SOURCE_DATA_TABLES: dict[str, dict[str, list[tuple[str, str | None]]]] = {
     },
     "basalt": {
         "registry": [("strata_instances", None)],
-        "history": [("strata_requests", "ts"), ("strata_samples", "ts")],
+        "history": [("strata_requests", "ts"), ("strata_samples", "ts"),
+                    ("basalt_nodes", "ts")],
     },
 }
 
@@ -609,6 +610,33 @@ CREATE TABLE IF NOT EXISTS strata_samples (
     disk_fetch       REAL,
     promo            REAL,
     PRIMARY KEY (ts, source)
+) WITHOUT ROWID;
+
+-- Basalt on more than one machine: what each worker reported at a poll.  The
+-- counters are the worker's own running totals, stored as read; an epoch is
+-- one start of the cluster, so a difference is only taken inside one.
+CREATE TABLE IF NOT EXISTS basalt_nodes (
+    ts               REAL NOT NULL,
+    source           TEXT NOT NULL,
+    host             INTEGER NOT NULL,      -- its number in the cluster file
+    name             TEXT,
+    coordinator      INTEGER,
+    epoch            TEXT,
+    live_state       TEXT,                  -- the server's state at the poll
+    health           TEXT,                  -- fresh | stale | ... as reported
+    ready            INTEGER,
+    cpu_rows         INTEGER,               -- expert rows computed on the CPU
+    gpu_rows         INTEGER,
+    batches          INTEGER,
+    round_trip_us    INTEGER,
+    net_tx_bytes     INTEGER,
+    net_rx_bytes     INTEGER,
+    failures         INTEGER,
+    cpu_pct          REAL,
+    ram_used_bytes   INTEGER,
+    ram_total_bytes  INTEGER,
+    gpus             TEXT,                  -- JSON, one object per card
+    PRIMARY KEY (ts, source, host)
 ) WITHOUT ROWID;
 
 CREATE TABLE IF NOT EXISTS strata_instances (
@@ -1473,6 +1501,20 @@ class Store:
                 f" ({','.join(cols)}) VALUES ({','.join('?' * len(cols))})",
                 tuple(row.get(c) for c in cols))
 
+    BASALT_NODE_COLS = (
+        "ts", "source", "host", "name", "coordinator", "epoch", "live_state",
+        "health", "ready", "cpu_rows", "gpu_rows", "batches", "round_trip_us",
+        "net_tx_bytes", "net_rx_bytes", "failures", "cpu_pct",
+        "ram_used_bytes", "ram_total_bytes", "gpus")
+
+    def insert_basalt_nodes(self, rows: list[dict]) -> None:
+        cols = self.BASALT_NODE_COLS
+        with self.lock:
+            self.db.executemany(
+                "INSERT OR REPLACE INTO basalt_nodes"
+                f" ({','.join(cols)}) VALUES ({','.join('?' * len(cols))})",
+                [tuple(r.get(c) for c in cols) for r in rows])
+
     def upsert_strata_instance(self, source: str, **fields) -> None:
         cols = ("last_seen", "model", "version", "reachable", "error", "started",
                 "max_context", "kv_type", "kv_resident", "slots", "expert_slots",
@@ -1628,6 +1670,8 @@ class Store:
                                    (raw_cut,)).rowcount
             n_ss = self.db.execute("DELETE FROM strata_samples WHERE ts < ?",
                                    (samp_cut,)).rowcount
+            n_bn = self.db.execute("DELETE FROM basalt_nodes WHERE ts < ?",
+                                   (samp_cut,)).rowcount
             # 0 means keep forever, so no cutoff is computed at all -- distinct
             # from a cutoff of now, which would delete everything.
             n_r1m = n_r1h = 0
@@ -1648,7 +1692,8 @@ class Store:
                 "ninfer_client_samples": n_ncs,
                 "exllama_requests": n_er,
                 "exllama_cache_samples": n_eck,
-                "strata_requests": n_sr, "strata_samples": n_ss}
+                "strata_requests": n_sr, "strata_samples": n_ss,
+                "basalt_nodes": n_bn}
 
     # -- reads ---------------------------------------------------------------
 

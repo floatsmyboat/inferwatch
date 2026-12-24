@@ -367,6 +367,12 @@ SOURCE_KINDS = {
              "help": "The unit running Basalt, for GPU attribution by cgroup. "
                      "Without it the cards are found by the process listening on "
                      "the URL's port."},
+            {"key": "machines", "label": "Machine names (optional)", "type": "str",
+             "default": "",
+             "help": "For a Basalt that runs across several machines: their "
+                     "names, separated by commas, in the order of their host "
+                     "numbers in its cluster file. Without it they are shown as "
+                     "machine 0, machine 1."},
             {"key": "api_key", "label": "API key (optional)", "type": "str",
              "default": "", "secret": True,
              "help": "Sent as a bearer token if Basalt was started with "

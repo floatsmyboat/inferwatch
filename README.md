@@ -548,6 +548,7 @@ Set these with `--set key=value` on `sources add`, or in the Settings tab.
 |---|---|---|---|
 | `url` | `http://127.0.0.1:8001` | — | Polled for /health, /v1/status and /metrics; no log is read. Basalt is a fork of Strata and answers the same JSON /metrics, plus each request's share of experts read from the model file and its tokens per draft window, and a live decode rate summed over the requests it answers at once. It is recognised by /health saying service=basalt; polls that find another engine on the port record nothing. Its ring holds the last 12 requests, so keep the poll interval short when it is busy. |
 | `unit` | — | — | The unit running Basalt, for GPU attribution by cgroup. Without it the cards are found by the process listening on the URL's port. |
+| `machines` | — | — | For a Basalt that runs across several machines: their names, separated by commas, in the order of their host numbers in its cluster file. Without it they are shown as machine 0, machine 1. |
 | `api_key` | — | — | Sent as a bearer token if Basalt was started with --api-key or --api-key-file (its /metrics and /v1/status then need it; /health does not). Prefer a reference like ${BASALT_API_KEY} over the value: what is stored here goes into the database in plain text. |
 
 **vLLM** (`--kind vllm`)

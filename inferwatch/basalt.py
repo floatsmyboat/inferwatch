@@ -23,10 +23,15 @@ serve/service.py and handler.py, and a live server):
     than 12 finish between two polls the oldest of them are not seen.  That is
     counted (stats["ring_gaps"]) rather than hidden; a short poll interval
     avoids it.
+  * run across machines, `/metrics` has a `cluster` block with each worker's
+    counters and hardware.  Those go to basalt_nodes, one row a machine a
+    poll.  The coordinator then holds no experts in its own cache, so a
+    request's hit rate and PCIe share describe nothing and are not kept.
 """
 
 from __future__ import annotations
 
+import json
 import logging
 import urllib.error
 
@@ -80,6 +85,37 @@ def basalt_instance_fields(m: dict, status: dict | None, health: dict | None) ->
     return out
 
 
+def basalt_node_rows(source: str, ts: float, m: dict, names: list[str]) -> list[dict]:
+    """The `cluster` block of one /metrics reading, a row per machine."""
+    cluster = m.get("cluster") or {}
+    live_state = (m.get("live") or {}).get("state")
+    out = []
+    for n in cluster.get("nodes") or []:
+        host = _num(n.get("host"))
+        if host is None:
+            continue
+        hw = n.get("hardware") or {}
+        cards = [{k: _num(g.get(k)) for k in ("index", "util", "power", "temp",
+                                              "mem_used", "mem_total")}
+                 for g in hw.get("gpus") or [] if isinstance(g, dict)]
+        out.append({
+            "ts": ts, "source": source, "host": host,
+            "name": names[host] if 0 <= host < len(names) else f"machine {host}",
+            "coordinator": 1 if host == cluster.get("coordinator_host") else 0,
+            "epoch": str(cluster.get("epoch")), "live_state": live_state,
+            "health": n.get("health"), "ready": 1 if n.get("ready") else 0,
+            **{k: _num(n.get(k)) for k in ("cpu_rows", "gpu_rows", "batches",
+                                           "round_trip_us", "failures")},
+            "net_tx_bytes": _num(n.get("tx_bytes")),
+            "net_rx_bytes": _num(n.get("rx_bytes")),
+            "cpu_pct": _num(hw.get("cpu")),
+            "ram_used_bytes": _num(hw.get("ram_used")),
+            "ram_total_bytes": _num(hw.get("ram_total")),
+            "gpus": json.dumps(cards, separators=(",", ":")),
+        })
+    return out
+
+
 class BasaltPoller(StrataPoller):
     """StrataPoller with Basalt's identity check and field mapping."""
 
@@ -88,9 +124,20 @@ class BasaltPoller(StrataPoller):
     sample_row = staticmethod(basalt_sample_row)
     instance_fields = staticmethod(basalt_instance_fields)
 
-    def __init__(self, *a, **kw):
-        super().__init__(*a, **kw)
+    def __init__(self, store, source: str, cfg: dict, **kw):
+        super().__init__(store, source, cfg, **kw)
         self.stats["ring_gaps"] = 0
+        self.machines = [s.strip() for s in (cfg.get("machines") or "").split(",") if s.strip()]
+
+    def ingest(self, ts: float, got: dict) -> dict:
+        m = got.get("metrics") or {}
+        if m.get("cluster"):
+            self.store.insert_basalt_nodes(
+                basalt_node_rows(self.source, ts, m, self.machines))
+            got = {**got, "metrics": {**m, "requests": [
+                {**h, "hit_rate": None, "pcie_share": None}
+                for h in m.get("requests") or []]}}
+        return super().ingest(ts, got)
 
     def probe(self) -> dict:
         out: dict = {"reachable": False, "is_strata": False, "error": None,

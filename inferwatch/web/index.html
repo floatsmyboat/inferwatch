@@ -1011,6 +1011,41 @@ footer.foot { margin-top: 26px; color: var(--muted); font-size: 12px; display: f
       </div>
     </div>
 
+    <div id="ba-cluster" hidden>
+      <div class="grid" style="margin-bottom:14px">
+        <div class="card" style="grid-column:1/-1">
+          <header><h2>Machines</h2><span class="note" id="n-banodes"></span></header>
+          <div class="tbl-wrap" id="t-banodes"></div>
+        </div>
+      </div>
+      <div class="grid" style="margin-bottom:14px;grid-template-columns:repeat(auto-fit,minmax(min(100%,480px),1fr))">
+        <div class="card" id="c-banshare">
+          <header><h2>Expert work done on GPUs</h2><span class="note" id="n-banshare">per machine; the rest ran on its CPU</span>
+            <div class="tools"><button data-view="chart" aria-pressed="true">Chart</button><button data-view="table">Table</button></div></header>
+          <div class="legend" id="l-banshare"></div><div class="plot" id="p-banshare"></div>
+          <div class="tbl-wrap" id="t-banshare" hidden></div>
+        </div>
+        <div class="card" id="c-banrt">
+          <header><h2>Round trip per layer</h2><span class="note" id="n-banrt">per machine, while generating</span>
+            <div class="tools"><button data-view="chart" aria-pressed="true">Chart</button><button data-view="table">Table</button></div></header>
+          <div class="legend" id="l-banrt"></div><div class="plot" id="p-banrt"></div>
+          <div class="tbl-wrap" id="t-banrt" hidden></div>
+        </div>
+        <div class="card" id="c-banutil">
+          <header><h2>GPU utilisation, every machine</h2><span class="note" id="n-banutil"></span>
+            <div class="tools"><button data-view="chart" aria-pressed="true">Chart</button><button data-view="table">Table</button></div></header>
+          <div class="legend" id="l-banutil"></div><div class="plot" id="p-banutil"></div>
+          <div class="tbl-wrap" id="t-banutil" hidden></div>
+        </div>
+        <div class="card" id="c-bannet">
+          <header><h2>Cluster traffic</h2><span class="note" id="n-bannet">in and out of each worker</span>
+            <div class="tools"><button data-view="chart" aria-pressed="true">Chart</button><button data-view="table">Table</button></div></header>
+          <div class="legend" id="l-bannet"></div><div class="plot" id="p-bannet"></div>
+          <div class="tbl-wrap" id="t-bannet" hidden></div>
+        </div>
+      </div>
+    </div>
+
     <div class="grid">
       <div class="card" id="c-balive">
         <header><h2>Aggregate decode</h2><span class="note" id="n-balive">summed over running requests, per poll</span>
@@ -3796,6 +3831,64 @@ async function refreshBasalt() {
   }
 }
 
+/* The machines of a Basalt that runs across several.  Hidden for one that
+   does not, and then the tiles and charts read its own expert cache. */
+function renderBasaltCluster(d, fmtTick) {
+  const cl = d.cluster;
+  $("ba-cluster").hidden = !cl;
+  $("c-batier").hidden = !!cl;
+  if (!cl) return;
+  const gib = (b) => b === null ? "—" : fmtCompact(b / 2 ** 30, 1);
+  const inst = (d.instances || []).find((i) => i.source === d.source) || {};
+  table("t-banodes",
+    [{ label: "Machine" }, { label: "State" }, { label: "Work on GPUs", num: true },
+     { label: "Round trip", num: true }, { label: "Failures", num: true },
+     { label: "CPU", num: true }, { label: "RAM, GiB", num: true }, { label: "GPUs: busy, power, heat, VRAM" }],
+    cl.machines, (row, m) => {
+      row.appendChild(td(m.name + (m.coordinator ? " (coordinator)" : ""), false, true));
+      const ok = m.health === "fresh" && m.ready;
+      row.appendChild(tdNode(!inst.reachable ? pill("stopped", "info")
+        : pill(ok ? "ready" : m.health === "fresh" ? "not ready" : m.health || "unknown", ok ? "ok" : "err")));
+      row.appendChild(td(m.gpu_share === null ? "—" : fmtPct(m.gpu_share), true));
+      row.appendChild(td(m.round_trip_ms === null ? "—" : fmtCompact(m.round_trip_ms, 2) + " ms", true));
+      row.appendChild(m.failures ? tdNode(pill(`${m.failures}`, "err"), true) : td("0", true));
+      row.appendChild(td(m.cpu_pct === null ? "—" : fmtCompact(m.cpu_pct, 0) + "%", true));
+      row.appendChild(td(`${gib(m.ram_used_bytes)} of ${gib(m.ram_total_bytes)}`, true));
+      const cell = document.createElement("div");
+      for (const g of m.gpus) {
+        const line = document.createElement("div");
+        text(line, `GPU ${g.index}: ${fmtCompact(g.util, 0)}% · ${fmtWatts(g.power)} · ${fmtTemp(g.temp)} · ` +
+                   `${gib(g.mem_used)} of ${gib(g.mem_total)} GiB`);
+        cell.appendChild(line);
+      }
+      row.appendChild(tdNode(cell));
+    }, "No machine has reported yet.");
+  text($("n-banodes"), `${inst.reachable ? "latest report" : "last report before it stopped"} ` +
+    `${fmtClock(Math.max(...cl.machines.map((m) => m.ts)))} · work, round trip and failures over this window`);
+
+  const each = (key) => cl.machines.map((m, i) => ({ name: m.name, values: m.series[key], color: sc(i) }));
+  draw("banshare", "p-banshare", "l-banshare", {
+    type: "line", t: cl.t, yMax: 1, fmt: (v) => fmtPct(v), fmtAxis: (v) => fmtPct(v, 0), fmtTick,
+    series: each("gpu_share"),
+  });
+  draw("banrt", "p-banrt", "l-banrt", {
+    type: "line", t: cl.t, fmt: (v) => fmtCompact(v, 2) + " ms", fmtAxis: (v) => fmtCompact(v, 1), fmtTick,
+    series: each("round_trip_ms"),
+  });
+  const cards = [];
+  for (const m of cl.machines)
+    for (const g of m.series.gpu_util) cards.push({ name: `${m.name} GPU ${g.index}`, values: g.util, color: sc(cards.length) });
+  draw("banutil", "p-banutil", "l-banutil", {
+    type: "line", t: cl.t, yMax: 100, fmt: (v) => fmtCompact(v, 0) + "%", fmtAxis: (v) => fmtCompact(v, 0) + "%", fmtTick,
+    series: cards,
+  });
+  text($("n-banutil"), `${cards.length} cards, as the workers report them`);
+  draw("bannet", "p-bannet", "l-bannet", {
+    type: "line", t: cl.t, fmt: (v) => fmtCompact(v, 1) + " MB/s", fmtAxis: (v) => fmtCompact(v, 0), fmtTick,
+    series: each("net_mb_s"),
+  });
+}
+
 function renderBasalt() {
   const d = state.badata;
   const sel = $("basource");
@@ -3819,6 +3912,9 @@ function renderBasalt() {
   const fmtTick = tickFormatterForSpan(d.end - d.start);
   const slots = inst.slots || 1;
 
+  const cl = d.cluster;
+  renderBasaltCluster(d, fmtTick);
+
   text($("ba-hero"), lv.state === "generating" ? fmtCompact(lv.decode_tps, 1) : "idle");
   const hspec = { type: "line", spark: true, t: sm.t,
                   fmt: (v) => fmtCompact(v, 1) + " tok/s",
@@ -3836,7 +3932,9 @@ function renderBasalt() {
     tile("Per-request decode", fmtCompact(s.decode_tps_mean, 1), "tok/s", "mean of finished requests"),
     tile("TTFT p50", fmtMs(s.ttft_ms.p50), "", `p90 ${fmtMs(s.ttft_ms.p90)} · engine prompt time`),
     tile("Prompt read", fmtCompact(s.prefill_tps_mean, 0), "tok/s", "reused prompt excluded"),
-    tile("Expert VRAM hit", s.expert_hit_rate === null ? "—" : fmtPct(s.expert_hit_rate), "",
+    cl ? tile("Expert work on GPUs", cl.gpu_share === null ? "—" : fmtPct(cl.gpu_share), "",
+              `${cl.machines.length} machines · the rest ran on CPUs`)
+       : tile("Expert VRAM hit", s.expert_hit_rate === null ? "—" : fmtPct(s.expert_hit_rate), "",
          s.expert_hit_rate === null ? "no requests" : `worst ${fmtPct(s.expert_hit_min)}`,
          s.expert_hit_rate !== null && s.expert_hit_rate < 0.85),
     tile("Queue", lv.n ? `${lv.queued || 0}` : "—", "",
@@ -3930,7 +4028,7 @@ function renderBasalt() {
     fmtAxis: (v) => fmtCompact(v, 0) + "%", fmtTick,
     series: g.gpus.map((x) => ({ name: gv.label(x), values: x.util_pct, color: gv.colour(x) })),
   });
-  text($("n-bagpu"), gv.note(inst.gpu_source));
+  text($("n-bagpu"), (cl ? "this machine only · " : "") + gv.note(inst.gpu_source));
 
   draw("bavram", "p-bavram", "l-bavram", {
     type: "line", t: g.t, fmt: (v) => fmtCompact(v, 1) + " GiB",
@@ -5041,7 +5139,8 @@ if (PARAMS.get("source")) {
   state.vsource = PARAMS.get("source");
   state.isource = PARAMS.get("source");
 }
-const startTab = ["ollama", "vllm", "images", "settings"].includes(PARAMS.get("tab"))
+const startTab = ["ollama", "vllm", "images", "settings", "ninfer", "exllama", "strata", "maya",
+                  "basalt"].includes(PARAMS.get("tab"))
   ? PARAMS.get("tab") : "ollama";
 
 /* Apply the defaults chosen in the settings screen before the first fetch, so

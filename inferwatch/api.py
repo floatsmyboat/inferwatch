@@ -598,8 +598,9 @@ def create_app(state: AppState) -> FastAPI:
         st = state.store
         loop = asyncio.get_running_loop()
         inst = strata_metrics.instances(st, "basalt")
-        if source is None:
-            source = inst[0]["source"] if inst else None
+        if source is None and inst:
+            # Several sources can share the cards, one up at a time.
+            source = next((i for i in inst if i["reachable"]), inst[0])["source"]
         if source is None:
             return {"window": window, "start": start, "end": end, "instances": [],
                     "source": None, "summary": None, "timeseries": None,
@@ -613,6 +614,7 @@ def create_app(state: AppState) -> FastAPI:
                 "timeseries": strata_metrics.timeseries(st, source, start, end, step),
                 "samples": strata_metrics.sample_timeseries(st, source, start, end, step),
                 "experts": basalt_metrics.expert_timeseries(st, source, start, end, step),
+                "cluster": basalt_metrics.cluster(st, source, start, end, step),
                 "concurrency": maya_metrics.by_concurrency(st, source, start, end),
                 "live": strata_metrics.live(st, source, start, end),
                 "finish": strata_metrics.finish_reasons(st, source, start, end),
