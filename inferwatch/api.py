@@ -23,8 +23,8 @@ import urllib.request
 from fastapi import Body, FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 
-from . import (exllama_metrics, image_metrics, maya_metrics, metrics,
-               ninfer_metrics, strata_metrics, vllm_metrics)
+from . import (basalt_metrics, exllama_metrics, image_metrics, maya_metrics,
+               metrics, ninfer_metrics, strata_metrics, vllm_metrics)
 from .config import (SOURCE_KINDS, ConfigError, merge_secrets, redact_sources,
                      resolve_secret, validate_source)
 
@@ -586,6 +586,44 @@ def create_app(state: AppState) -> FastAPI:
 
         return await loop.run_in_executor(None, build)
 
+    # -------------------------------------------------------------- basalt
+
+    @app.get("/api/basalt/dashboard")
+    async def basalt_dashboard(source: str | None = None, window: str = Query("1h"),
+                               step: int | None = None):
+        # Basalt's rows are in the Strata tables: the Strata dashboard over
+        # Basalt's sources, Maya's concurrency split (the live rate is summed
+        # over slots on both), and where the experts came from.
+        start, end = _window(window)
+        st = state.store
+        loop = asyncio.get_running_loop()
+        inst = strata_metrics.instances(st, "basalt")
+        if source is None:
+            source = inst[0]["source"] if inst else None
+        if source is None:
+            return {"window": window, "start": start, "end": end, "instances": [],
+                    "source": None, "summary": None, "timeseries": None,
+                    "hint": "No Basalt source configured. Add one in Settings."}
+
+        def build():
+            return {
+                "window": window, "start": start, "end": end, "now": time.time(),
+                "source": source, "instances": inst,
+                "summary": strata_metrics.summary(st, source, start, end),
+                "timeseries": strata_metrics.timeseries(st, source, start, end, step),
+                "samples": strata_metrics.sample_timeseries(st, source, start, end, step),
+                "experts": basalt_metrics.expert_timeseries(st, source, start, end, step),
+                "concurrency": maya_metrics.by_concurrency(st, source, start, end),
+                "live": strata_metrics.live(st, source, start, end),
+                "finish": strata_metrics.finish_reasons(st, source, start, end),
+                "requests": basalt_metrics.recent_requests(st, source, start, end, 100),
+                "gpu": metrics.gpu_series(st, start, end, step),
+                "raw_complete": metrics.coverage(st, start)["complete"],
+                "raw_from": metrics.coverage(st, start)["covers_from"],
+            }
+
+        return await loop.run_in_executor(None, build)
+
     @app.get("/api/images/sources")
     async def image_sources():
         return {"sources": image_metrics.sources(state.store),
@@ -948,7 +986,7 @@ def _probe(kind: str, cfg: dict) -> dict:
     if kind == "exllama":
         from .exllama import fetch_json
         url = (cfg.get("url") or "").rstrip("/")
-        api_key = cfg.get("api_key") or ""
+        api_key = resolve_secret(cfg.get("api_key"))
         notes = []
         try:
             fetch_json(f"{url}/health", api_key)
@@ -965,10 +1003,30 @@ def _probe(kind: str, cfg: dict) -> dict:
         if log_dir and not os.path.isdir(log_dir):
             return {"ok": False, "detail": f"log_dir does not exist: {log_dir}"}
         return {"ok": True, "detail": "; ".join(notes)}
+    if kind == "basalt":
+        from .strata import fetch_json
+        url = (cfg.get("url") or "").rstrip("/")
+        try:
+            health = fetch_json(f"{url}/health", resolve_secret(cfg.get("api_key")))
+        except Exception as e:
+            return {"ok": False, "detail": f"could not reach {url}/health: {e} "
+                                           "(Basalt may not be running; the source still polls)"}
+        service = (health or {}).get("service")
+        if service != "basalt":
+            return {"ok": False,
+                    "detail": f"{url} answers, but as {service!r} rather than Basalt "
+                              "(a switcher may have another engine on this port)"}
+        try:
+            fetch_json(f"{url}/metrics", resolve_secret(cfg.get("api_key")))
+        except Exception as e:
+            return {"ok": False, "detail": f"Basalt at {url} answers /health, but /metrics "
+                                           f"failed: {e} (an API key is needed when it was "
+                                           "started with one)"}
+        return {"ok": True, "detail": f"Basalt at {url}, model {health.get('model')}"}
     if kind == "maya":
         from .strata import fetch_json
         url = (cfg.get("url") or "").rstrip("/")
-        api_key = cfg.get("api_key") or ""
+        api_key = resolve_secret(cfg.get("api_key"))
         try:
             status = fetch_json(f"{url}/v1/status", api_key)
         except Exception as e:
@@ -983,7 +1041,7 @@ def _probe(kind: str, cfg: dict) -> dict:
     if kind == "strata":
         from .strata import fetch_json
         url = (cfg.get("url") or "").rstrip("/")
-        api_key = cfg.get("api_key") or ""
+        api_key = resolve_secret(cfg.get("api_key"))
         try:
             health = fetch_json(f"{url}/health", api_key)
         except Exception as e:

@@ -348,6 +348,34 @@ SOURCE_KINDS = {
                      "plain text."},
         ],
     },
+    "basalt": {
+        "label": "Basalt",
+        "fields": [
+            {"key": "url", "label": "Base URL", "type": "str",
+             "default": "http://127.0.0.1:8001",
+             "help": "Polled for /health, /v1/status and /metrics; no log is "
+                     "read. Basalt is a fork of Strata and answers the same JSON "
+                     "/metrics, plus each request's share of experts read from "
+                     "the model file and its tokens per draft window, and a live "
+                     "decode rate summed over the requests it answers at once. "
+                     "It is recognised by /health saying service=basalt; polls "
+                     "that find another engine on the port record nothing. Its "
+                     "ring holds the last 12 requests, so keep the poll interval "
+                     "short when it is busy."},
+            {"key": "unit", "label": "systemd unit (optional)", "type": "str",
+             "default": "",
+             "help": "The unit running Basalt, for GPU attribution by cgroup. "
+                     "Without it the cards are found by the process listening on "
+                     "the URL's port."},
+            {"key": "api_key", "label": "API key (optional)", "type": "str",
+             "default": "", "secret": True,
+             "help": "Sent as a bearer token if Basalt was started with "
+                     "--api-key or --api-key-file (its /metrics and /v1/status "
+                     "then need it; /health does not). Prefer a reference like "
+                     "${BASALT_API_KEY} over the value: what is stored here goes "
+                     "into the database in plain text."},
+        ],
+    },
     "vllm": {
         "label": "vLLM",
         "fields": [
@@ -516,6 +544,8 @@ def validate_source(kind: str, name: str, cfg: dict) -> dict:
         raise ValueError("a Strata source needs a base URL")
     if kind == "maya" and not out.get("url"):
         raise ValueError("a Maya source needs a base URL")
+    if kind == "basalt" and not out.get("url"):
+        raise ValueError("a Basalt source needs a base URL")
     if kind == "vllm" and not out.get("url"):
         raise ValueError("a vLLM source needs a base URL")
     if kind == "swarmui":

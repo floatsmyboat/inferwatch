@@ -20,7 +20,7 @@ import sqlite3
 import threading
 import time
 
-SCHEMA_VERSION = 14
+SCHEMA_VERSION = 15
 
 # Where each engine kind's rows live, as (table, time column), so deleting a
 # source can say what it would destroy and then destroy exactly that.
@@ -69,6 +69,10 @@ SOURCE_DATA_TABLES: dict[str, dict[str, list[tuple[str, str | None]]]] = {
     # Maya is Strata's engine behind a different server: the same /metrics
     # shape, so the same tables, partitioned by source name like Strata's.
     "maya": {
+        "registry": [("strata_instances", None)],
+        "history": [("strata_requests", "ts"), ("strata_samples", "ts")],
+    },
+    "basalt": {
         "registry": [("strata_instances", None)],
         "history": [("strata_requests", "ts"), ("strata_samples", "ts")],
     },
@@ -563,7 +567,11 @@ CREATE TABLE IF NOT EXISTS strata_requests (
     drafts_accepted     INTEGER,
     draft_accept        REAL,
     reasoning_recoveries INTEGER,
-    dedupe_key          TEXT
+    dedupe_key          TEXT,
+    -- Basalt only: routed experts read from the model file (here on NFS), and
+    -- the tokens kept per verify window.
+    ssd_share           REAL,
+    draft_len           REAL
 );
 CREATE INDEX IF NOT EXISTS idx_sreq_ts ON strata_requests(source, ts);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_sreq_dedupe ON strata_requests(dedupe_key);
@@ -872,6 +880,14 @@ class Store:
         cols = {c["name"] for c in self.db.execute("PRAGMA table_info(vllm_instances)")}
         if cols and "gpu_indices" not in cols:
             self.db.execute("ALTER TABLE vllm_instances ADD COLUMN gpu_indices TEXT")
+
+        # schema 15: Basalt's SSD share and draft length on the Strata request
+        # rows.  Strata and Maya rows, old and new, keep NULL.
+        cols = {c["name"] for c in self.db.execute("PRAGMA table_info(strata_requests)")}
+        if cols:
+            for col in ("ssd_share", "draft_len"):
+                if col not in cols:
+                    self.db.execute(f"ALTER TABLE strata_requests ADD COLUMN {col} REAL")
 
         # schema 14: Maya's expert tiers on the Strata samples.  Strata rows,
         # old and new, keep NULL: its /metrics has no tiers block.
@@ -1427,7 +1443,7 @@ class Store:
         "latency_ms", "prefill_ms", "decode_ms", "prefill_tps", "decode_tps",
         "expert_hit_rate", "pcie_share", "ram_blobs", "file_blobs", "file_mb",
         "drafts_offered", "drafts_accepted", "draft_accept",
-        "reasoning_recoveries", "dedupe_key")
+        "reasoning_recoveries", "dedupe_key", "ssd_share", "draft_len")
 
     def insert_strata_request(self, row: dict) -> bool:
         """Store one finished request; False when it was already stored."""

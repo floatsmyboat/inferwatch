@@ -30,6 +30,7 @@ import urllib.error
 import urllib.request
 
 from . import gpuproc
+from .config import resolve_secret
 
 log = logging.getLogger("inferwatch.strata")
 
@@ -173,7 +174,8 @@ class StrataPoller:
         self.store = store
         self.source = source
         self.url = (cfg.get("url") or "http://127.0.0.1:8001").rstrip("/")
-        self.api_key = cfg.get("api_key") or ""
+        # A ${VAR} reference, as the source help recommends, is resolved here.
+        self.api_key = resolve_secret(cfg.get("api_key"))
         self.unit = (cfg.get("unit") or "").strip()
         self.interval_getter = interval_getter or (lambda: 10.0)
         self.on_live = on_live or (lambda payload: None)
